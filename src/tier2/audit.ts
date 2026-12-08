@@ -28,6 +28,7 @@ import {
   formatTraceMessage,
   isValidBackendUrl,
   reconstruct,
+  sameDocument,
   sanitizeRunId,
   shouldAbortPolling,
   summarizeRun,
@@ -283,13 +284,28 @@ function presentResult(
 }
 
 /** Apply the revision into the original note (recoverable via Ctrl+Z / file
- *  history); falls back to a sibling note when there is no backing file. */
+ *  history); falls back to a sibling note when there is no backing file, and also
+ *  when the note changed while the Council was running (writing a reconstruction
+ *  of the submitted snapshot over later edits would silently lose them). */
 async function applyToNote(app: App, file: TFile | null, revised: string, details: RunDetails): Promise<void> {
   if (!file) {
     await writeSiblingNote(app, file, revised, details);
     return;
   }
   try {
+    const submitted = details.original_text ?? "";
+    if (submitted.trim()) {
+      const live = await app.vault.read(file);
+      if (!sameDocument(live, submitted)) {
+        new Notice(
+          "RuWritingStyles: заметка изменена после запуска Совета — правка сохранена в отдельную " +
+            "заметку, чтобы не потерять внесённые изменения.",
+          15000
+        );
+        await writeSiblingNote(app, file, revised, details);
+        return;
+      }
+    }
     await app.vault.modify(file, revised);
     new Notice("RuWritingStyles: правка применена к заметке (Ctrl+Z для отмены).", 8000);
   } catch (e) {

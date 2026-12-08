@@ -857,11 +857,30 @@ function formatTraceMessage(msg) {
 function splitLines2(text) {
   return text.replace(/\r\n/g, "\n").split("\n");
 }
+var LCS_CELL_LIMIT = 16e6;
+function coarseDiff(a, b) {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const hunks = [];
+  if (start > 0) hunks.push({ kind: "equal", lines: a.slice(0, start) });
+  if (endA > start || endB > start) {
+    hunks.push({ kind: "change", before: a.slice(start, endA), after: b.slice(start, endB) });
+  }
+  if (endA < a.length) hunks.push({ kind: "equal", lines: a.slice(endA) });
+  return hunks;
+}
 function diffLines(original, revised) {
   const a = splitLines2(original);
   const b = splitLines2(revised);
   const n = a.length;
   const m = b.length;
+  if (n * m > LCS_CELL_LIMIT) return coarseDiff(a, b);
   const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
   for (let i2 = n - 1; i2 >= 0; i2--) {
     for (let j2 = m - 1; j2 >= 0; j2--) {
@@ -922,6 +941,9 @@ function countChangeHunks(hunks) {
 }
 function detectEol(text) {
   return text.includes("\r\n") ? "\r\n" : "\n";
+}
+function sameDocument(a, b) {
+  return a.replace(/\r\n/g, "\n") === b.replace(/\r\n/g, "\n");
 }
 function reconstruct(hunks, acceptedChangeIndices, eol = "\n") {
   const out = [];
@@ -1213,11 +1235,24 @@ function presentResult(app, file, details, needsReview) {
   });
 }
 async function applyToNote(app, file, revised, details) {
+  var _a;
   if (!file) {
     await writeSiblingNote(app, file, revised, details);
     return;
   }
   try {
+    const submitted = (_a = details.original_text) != null ? _a : "";
+    if (submitted.trim()) {
+      const live = await app.vault.read(file);
+      if (!sameDocument(live, submitted)) {
+        new import_obsidian2.Notice(
+          "RuWritingStyles: заметка изменена после запуска Совета — правка сохранена в отдельную заметку, чтобы не потерять внесённые изменения.",
+          15e3
+        );
+        await writeSiblingNote(app, file, revised, details);
+        return;
+      }
+    }
     await app.vault.modify(file, revised);
     new import_obsidian2.Notice("RuWritingStyles: правка применена к заметке (Ctrl+Z для отмены).", 8e3);
   } catch (e) {

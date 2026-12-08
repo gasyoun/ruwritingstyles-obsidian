@@ -26,6 +26,7 @@ import {
   isTerminal,
   isValidBackendUrl,
   reconstruct,
+  sameDocument,
   sanitizeRunId,
   shouldAbortPolling,
   summarizeRun,
@@ -246,4 +247,32 @@ test("diffLines handles pure insert / pure delete / identical", () => {
   const del = diffLines("a\nb\nc", "a\nc");
   assert.equal(reconstruct(del, allChangeIndices(del)), "a\nc");
   assert.equal(reconstruct(del, acceptedSet()), "a\nb\nc");
+});
+
+test("diffLines falls back to one coarse hunk past LCS_CELL_LIMIT (no OOM)", () => {
+  // 5 000 × 5 000 lines would need a 25 M-cell table (~200 MB) under the exact
+  // algorithm — the failure mode this guards is the renderer dying on a
+  // book-length note, not a wrong diff.
+  const n = 5_000;
+  const orig = Array.from({ length: n }, (_, i) => `строка ${i}`).join("\n") + "\n";
+  const revised = orig
+    .split("\n")
+    .map((line, i) => (i % 10 === 0 ? `${line} (правка)` : line))
+    .join("\n");
+  const hunks = diffLines(orig, revised);
+  assert.equal(countChangeHunks(hunks), 1, "coarse fallback coalesces the middle into one change");
+  assert.equal(reconstruct(hunks, allChangeIndices(hunks)), revised);
+  assert.equal(reconstruct(hunks, acceptedSet()), orig);
+});
+
+test("diffLines keeps the exact diff below the cap (small notes unaffected)", () => {
+  const orig = Array.from({ length: 50 }, (_, i) => `l${i}`).join("\n");
+  const revised = orig.replace("l10", "L10").replace("l40", "L40");
+  assert.equal(countChangeHunks(diffLines(orig, revised)), 2);
+});
+
+test("sameDocument ignores line endings, detects real edits", () => {
+  assert.equal(sameDocument("a\nb\n", "a\r\nb\r\n"), true);
+  assert.equal(sameDocument("a\nb\n", "a\nB\n"), false);
+  assert.equal(sameDocument("", ""), true);
 });
