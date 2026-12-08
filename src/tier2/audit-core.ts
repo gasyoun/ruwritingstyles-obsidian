@@ -212,14 +212,43 @@ function splitLines(text: string): string[] {
   return text.replace(/\r\n/g, "\n").split("\n");
 }
 
+/** Cell cap for the O(n·m) LCS table (one array slot per cell). 4 000×4 000
+ *  lines ≈ 128 MB / 235 ms (measured), but 16 000×16 000 ≈ 2.3 GB — enough to OOM
+ *  Obsidian's renderer on a book-length note. Above the cap we use `coarseDiff`,
+ *  which keeps the exact accept-all / accept-none guarantees of `reconstruct`. */
+export const LCS_CELL_LIMIT = 16_000_000;
+
+/** Memory-safe diff for notes too large for the LCS table: trim the common
+ *  prefix/suffix (O(n)) and emit the middle as one `change` hunk. Per-hunk
+ *  granularity is coarser, but no edit can be lost and nothing can OOM. */
+function coarseDiff(a: string[], b: string[]): DiffHunk[] {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const hunks: DiffHunk[] = [];
+  if (start > 0) hunks.push({ kind: "equal", lines: a.slice(0, start) });
+  if (endA > start || endB > start) {
+    hunks.push({ kind: "change", before: a.slice(start, endA), after: b.slice(start, endB) });
+  }
+  if (endA < a.length) hunks.push({ kind: "equal", lines: a.slice(endA) });
+  return hunks;
+}
+
 /** Line-level diff (LCS) of two texts → equal/change hunks. Consecutive
  *  deletions+insertions coalesce into one `change` hunk (before = removed lines,
- *  after = added lines). */
+ *  after = added lines). Falls back to `coarseDiff` past `LCS_CELL_LIMIT`. */
 export function diffLines(original: string, revised: string): DiffHunk[] {
   const a = splitLines(original);
   const b = splitLines(revised);
   const n = a.length;
   const m = b.length;
+
+  if (n * m > LCS_CELL_LIMIT) return coarseDiff(a, b);
 
   // LCS length table.
   const dp: number[][] = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
@@ -289,6 +318,15 @@ export function countChangeHunks(hunks: DiffHunk[]): number {
  *  reconstructed document preserves the note's original EOL convention. */
 export function detectEol(text: string): "\r\n" | "\n" {
   return text.includes("\r\n") ? "\r\n" : "\n";
+}
+
+/** True when two texts are the same document, ignoring line-ending convention.
+ *  Used as the in-place apply guard: the audit posts a snapshot, the engine can
+ *  take minutes, and the user keeps editing meanwhile — writing the revised text
+ *  over a note that no longer matches that snapshot would silently drop every
+ *  edit made during the run. */
+export function sameDocument(a: string, b: string): boolean {
+  return a.replace(/\r\n/g, "\n") === b.replace(/\r\n/g, "\n");
 }
 
 /** Rebuild the text taking the revised side for accepted change hunks (by their
